@@ -5,7 +5,6 @@ import com.example.demo.api.dto.QuestionnaireCreateDto;
 import com.example.demo.api.dto.QuestionnaireResponseDto;
 import com.example.demo.api.dto.UserListItemDto;
 import com.example.demo.api.exception.exeptions.NotFoundException;
-import com.example.demo.api.notify.TelegramNotifier;
 import com.example.demo.api.security.CheckAuthUtil;
 import com.example.demo.store.entities.QuestionnaireEntity;
 import com.example.demo.store.entities.QuestionnaireStatus;
@@ -14,14 +13,14 @@ import com.example.demo.store.entities.UserEntity;
 import com.example.demo.store.repo.QuestionnaireRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import tools.jackson.databind.ObjectMapper;
 
-import java.nio.file.AccessDeniedException;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,12 +33,7 @@ public class QuestionnaireServiceImpl implements QuestionnaireService {
 
     private final QuestionnaireRepository repository;
 
-    private final TelegramNotifier telegramNotifier;
-
-    private static final int TG_MAX_LEN = 4096;
-    private static final int BODY_MAX_LEN = 3500;
-    private static final ObjectMapper JSON = new ObjectMapper();
-
+    // ==================== СОЗДАНИЕ ЧЕРНОВИКА ====================
     @Override
     @Transactional(propagation = Propagation.REQUIRED)
     public void createQuestionnaire(QuestionnaireCreateDto dto) {
@@ -49,49 +43,49 @@ public class QuestionnaireServiceImpl implements QuestionnaireService {
                 .user(user)
                 .schemaVersion(dto.schemaVersion())
                 .data(buildData(dto))
+                .status(QuestionnaireStatus.DRAFT)
                 .build();
 
         repository.save(questionnaire);
-
-        // специалист должен узнать о новой анкете, иначе цикл не замкнётся
-        try {
-            repository.findFirstByUserIdAndStatusInOrderByCreatedAtDesc(
-                            user.getId(), List.of(QuestionnaireStatus.IN_PROGRESS))
-                    .ifPresent(q -> {
-                        q.setStatus(QuestionnaireStatus.DONE);
-                        repository.save(q);
-                    });
-            telegramNotifier.notifySpecialist(buildNotification(user, dto));
-        } catch (RuntimeException ex) {
-            log.warn("Уведомление об анкете не отправлено: {}", ex.getMessage());
-        }
+        log.info("Создан черновик анкеты id={} для пользователя id={}",
+                questionnaire.getId(), user.getId());
+        // Уведомление уходит ТОЛЬКО при submit() — см. QuestionnaireSubmittedListener
     }
 
-    @Transactional(readOnly = true)
-    @Override
-    public QuestionnaireResponseDto getQuestionnaireByUserId(Long userId) {
-        QuestionnaireEntity questionnaire = repository.findFirstByUserIdOrderByCreatedAtDesc(userId)
-                .orElseThrow(() -> new NotFoundException("Анкета не найдена"));
+    // ==================== ЧТЕНИЕ ====================
 
-        return new QuestionnaireResponseDto(
-                questionnaire.getId(),
-                questionnaire.getUser().getId(),
-                questionnaire.getSchemaVersion(),
-                questionnaire.getData(),
-                questionnaire.getCreatedAt(),
-                questionnaire.getStatus().name()
-        );
-    }
-
-    @Transactional(readOnly = true)
     @Override
+    @Transactional(readOnly = true)
     public QuestionnaireResponseDto getMyQuestionnaire() {
         return getQuestionnaireByUserId(CheckAuthUtil.getAuthUser().getId());
     }
 
-    //TODO: Сделать тесты
-    @Transactional(readOnly = true)
     @Override
+    @Transactional(readOnly = true)
+    public QuestionnaireResponseDto getQuestionnaireByUserId(Long userId) {
+        QuestionnaireEntity questionnaire = repository.findFirstByUserIdOrderByCreatedAtDesc(userId)
+                .orElseThrow(() -> new NotFoundException("Анкета не найдена"));
+        return QuestionnaireResponseDto.from(questionnaire);
+    }
+
+    /**
+     * Анкета для специалиста — только в статусах SUBMITTED или IN_PROGRESS.
+     * Черновики клиента специалист не видит.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public QuestionnaireResponseDto getQuestionnaireForSpecialist(Long userId) {
+        QuestionnaireEntity questionnaire = repository
+                .findFirstByUserIdAndStatusInOrderByCreatedAtDesc(
+                        userId,
+                        List.of(QuestionnaireStatus.SUBMITTED, QuestionnaireStatus.IN_PROGRESS))
+                .orElseThrow(() -> new NotFoundException(
+                        "Анкета не отправлена клиентом или не найдена"));
+        return QuestionnaireResponseDto.from(questionnaire);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public PageResponse<UserListItemDto> getUsersWithQuestionnaire(int page, int size) {
         Pageable pageable = PageRequest.of(page, size);
         return PageResponse.from(
@@ -99,25 +93,37 @@ public class QuestionnaireServiceImpl implements QuestionnaireService {
         );
     }
 
+    // ==================== СМЕНА СТАТУСОВ ====================
+
     @Override
-    public void submit(Long questionnaireId) throws AccessDeniedException {
+    @Transactional
+    public void submit(Long questionnaireId) {
         QuestionnaireEntity q = repository.findById(questionnaireId)
                 .orElseThrow(() -> new NotFoundException("Анкета не найдена"));
-        // проверяем, что это анкета текущего пользователя
+
         if (!q.getUser().getId().equals(CheckAuthUtil.getAuthUser().getId())) {
             throw new AccessDeniedException("Чужая анкета");
         }
         if (q.getStatus() != QuestionnaireStatus.DRAFT) {
-            throw new IllegalStateException("Анкета уже отправлена");
+            throw new IllegalStateException(
+                    "Анкета в статусе " + q.getStatus() + ", отправка невозможна");
         }
+
         q.setStatus(QuestionnaireStatus.SUBMITTED);
         q.setSubmittedAt(LocalDateTime.now());
-        // уведомляем специалиста именно сейчас
-        try {
-            telegramNotifier.notifySpecialist(buildNotification(q.getUser(), q.getData()));
-        } catch (RuntimeException ex) {
-            log.warn("Уведомление не отправлено: {}", ex.getMessage());
-        }
+        // save() не нужен — dirty checking
+
+        // Событие уйдёт в listener ТОЛЬКО после успешного коммита
+//        eventPublisher.publishEvent(new QuestionnaireSubmittedEvent(
+//                q.getId(),
+//                q.getUser().getId(),
+//                q.getUser().getName(),
+//                q.getUser().getSurname(),
+//                q.getUser().getEmail(),
+//                q.getData()
+//        ));
+
+        log.info("Анкета id={} отправлена специалисту", questionnaireId);
     }
 
     @Override
@@ -125,89 +131,47 @@ public class QuestionnaireServiceImpl implements QuestionnaireService {
     public void take(Long questionnaireId) {
         QuestionnaireEntity q = repository.findById(questionnaireId)
                 .orElseThrow(() -> new NotFoundException("Анкета не найдена"));
+
         if (q.getStatus() != QuestionnaireStatus.SUBMITTED) {
-            throw new IllegalStateException("Заявка уже взята или не отправлена");
+            throw new IllegalStateException(
+                    "Заявка в статусе " + q.getStatus() + ", взять в работу нельзя");
         }
+
         q.setStatus(QuestionnaireStatus.IN_PROGRESS);
         q.setSpecialist(CheckAuthUtil.getAuthUser());
         q.setTakenAt(LocalDateTime.now());
+
+        log.info("Заявка id={} взята в работу специалистом id={}",
+                questionnaireId, CheckAuthUtil.getAuthUser().getId());
     }
+
+    // ==================== ОЧЕРЕДЬ ====================
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<QuestionnaireResponseDto> getSubmitted(int page, int size) {
         Pageable pageable = PageRequest.of(page, size);
-        var list = repository.findByStatusOrderBySubmittedAtAsc(QuestionnaireStatus.SUBMITTED, pageable);
-        return PageResponse.from((org.springframework.data.domain.Page<QuestionnaireResponseDto>) list.stream().map(QuestionnaireResponseDto::from));
+        Page<QuestionnaireEntity> pageResult = repository
+                .findByStatusOrderBySubmittedAtAsc(QuestionnaireStatus.SUBMITTED, pageable);
+        return PageResponse.from(pageResult.map(QuestionnaireResponseDto::from));
     }
 
-
+    /**
+     * заявки, которые взял текущий специалист
+     * **/
     @Override
     @Transactional(readOnly = true)
     public PageResponse<QuestionnaireResponseDto> getInProgressForSpecialist(int page, int size) {
         Long specialistId = CheckAuthUtil.getAuthUser().getId();
         Pageable pageable = PageRequest.of(page, size);
-        var list = repository.findBySpecialistIdAndStatusOrderByTakenAtAsc(
+
+        Page<QuestionnaireEntity> pageResult = repository.findBySpecialistIdAndStatusOrderByTakenAtAsc(
                 specialistId, QuestionnaireStatus.IN_PROGRESS, pageable);
-        return PageResponse.from((org.springframework.data.domain.Page<QuestionnaireResponseDto>) list.stream().map(QuestionnaireResponseDto::from));
 
+        return PageResponse.from(pageResult.map(QuestionnaireResponseDto::from));
     }
 
-    private String buildNotification(UserEntity user, Map<String, Object> data) {
-        StringBuilder sb = new StringBuilder();
-
-        sb.append("<b>Новая заявка на программу</b>\n\n");
-        sb.append("Пользователь: ").append(escapeHtml(fullName(user))).append("\n");
-        if (user.getEmail() != null && !user.getEmail().isBlank()) {
-            sb.append("Email: ").append(escapeHtml(user.getEmail())).append("\n");
-        }
-        sb.append("\n<b>Анкета:</b>\n");
-
-        if (data == null || data.isEmpty()) {
-            sb.append("<i>(пусто)</i>");
-        } else {
-            try {
-                String pretty = JSON.writerWithDefaultPrettyPrinter().writeValueAsString(data);
-                sb.append("<pre>").append(escapeHtml(truncate(pretty, BODY_MAX_LEN))).append("</pre>");
-            } catch (RuntimeException e) {
-                sb.append("<i>(не удалось сериализовать анкету)</i>");
-            }
-        }
-
-        return truncate(sb.toString(), TG_MAX_LEN);
-    }
-
-    private static String truncate(String s, int max) {
-        return s.length() <= max ? s : s.substring(0, max) + "…";
-    }
-
-
-    private static String fullName(UserEntity user) {
-        String n = user.getName() == null ? "" : user.getName();
-        String s = user.getSurname() == null ? "" : user.getSurname();
-        String full = (n + " " + s).trim();
-        return full.isEmpty() ? "—" : full;
-    }
-
-    private static String escapeHtml(String s) {
-        if (s == null) return "";
-        return s.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;");
-    }
-
-
-    private String buildNotification(UserEntity user, QuestionnaireCreateDto dto) {
-        String request = dto.request() == null ? "" : dto.request();
-        if (request.length() > 300) {
-            request = request.substring(0, 300) + "…";
-        }
-
-        return "Новая анкета\n"
-                + "Пользователь: " + user.getEmail() + "\n"
-                + "Запрос: " + request + "\n"
-                + "Открыть: " + telegramNotifier.pageUrl("/specialist/users/" + user.getId());
-    }
+    // ==================== ВСПОМОГАТЕЛЬНОЕ ====================
 
     private Map<String, Object> buildData(QuestionnaireCreateDto dto) {
         Map<String, Object> data = new LinkedHashMap<>();

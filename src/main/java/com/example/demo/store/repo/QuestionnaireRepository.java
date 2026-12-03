@@ -39,10 +39,10 @@ public interface QuestionnaireRepository extends JpaRepository<QuestionnaireEnti
 
 
     /** Очередь "Новые заявки"**/
-    List<QuestionnaireEntity> findByStatusOrderBySubmittedAtAsc(QuestionnaireStatus status, Pageable pageable);
+    Page<QuestionnaireEntity> findByStatusOrderBySubmittedAtAsc(QuestionnaireStatus status, Pageable pageable);
 
-    /** Список уже в рпботе анкет**/
-    List<QuestionnaireEntity> findBySpecialistIdAndStatusOrderByTakenAtAsc(Long specialistId, QuestionnaireStatus status, Pageable pageable);
+    /** Список уже в работе анкет**/
+    Page<QuestionnaireEntity> findBySpecialistIdAndStatusOrderByTakenAtAsc(Long specialistId, QuestionnaireStatus status, Pageable pageable);
 
     /** Актуальная заявка **/
     Optional<QuestionnaireEntity> findFirstByUserIdAndStatusInOrderByCreatedAtDesc(

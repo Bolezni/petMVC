@@ -24,4 +24,6 @@ public interface QuestionnaireService {
     PageResponse<QuestionnaireResponseDto> getSubmitted(int page, int size);
 
     PageResponse<QuestionnaireResponseDto> getInProgressForSpecialist(int page, int size);
+
+    QuestionnaireResponseDto getQuestionnaireForSpecialist(Long userId);
 }
