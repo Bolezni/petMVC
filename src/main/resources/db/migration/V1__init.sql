@@ -121,3 +121,4 @@ CREATE TABLE program_completion (
 );
 CREATE INDEX idx_completion_item ON program_completion (program_item_id, created_at DESC);
 CREATE INDEX idx_completion_user ON program_completion (user_id);
+

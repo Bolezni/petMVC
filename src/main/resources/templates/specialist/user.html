@@ -77,6 +77,19 @@
                       th:text="${p.status.name() == 'ACTIVE' ? 'Активна' : (p.status.name() == 'COMPLETED' ? 'Завершена' : 'В архиве')}"></span>
             </li>
         </ul>
+
+        <div th:if="${questionnaire != null and questionnaire.status == 'IN_PROGRESS'
+              and questionnaire.specialistId == currentUser.id}">
+            <a th:href="@{/specialist/users/{id}/programs/new(id=${userId})}"
+               class="btn btn-primary">Составить программу</a>
+        </div>
+
+        <div th:if="${questionnaire != null and questionnaire.status == 'SUBMITTED'}">
+            <p class="muted">Заявка ещё не взята в работу.</p>
+            <form th:action="@{/specialist/requests/{id}/take(id=${questionnaire.id})}" method="post">
+                <button type="submit" class="btn btn-primary">Взять в работу</button>
+            </form>
+        </div>
     </section>
 </main>
 

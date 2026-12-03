@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 
+import java.nio.file.AccessDeniedException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -105,6 +106,16 @@ public class AppController {
                            @RequestParam(required = false) String feedback) {
         CompletionResponse response = completionService.complete(itemId, blankToNull(feedback));
         return "redirect:/app/programs/" + id + "?done=" + response.id();
+    }
+
+    @PostMapping("/questionnaire/{id}/submit")
+    public String submitQuestionnaire(@PathVariable Long id, Model model) {
+        try {
+            questionnaireService.submit(id);
+        }catch (AccessDeniedException e){
+            model.addAttribute("error", "Невозможно отправить чужую анкету");
+        }
+        return "redirect:/app?submitted";
     }
 
     /** Одна цель или ограничение на строку. */

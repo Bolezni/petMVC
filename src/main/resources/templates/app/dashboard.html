@@ -50,6 +50,12 @@
         <a class="btn btn-sm" th:href="@{/app/questionnaire}">Обновить ответы</a>
     </section>
 
+    <form th:if="${questionnaire != null and questionnaire.status == 'DRAFT'}"
+          th:action="@{/app/questionnaire/{id}/submit(id=${questionnaire.id})}"
+          method="post">
+        <button type="submit" class="btn btn-primary">Отправить специалисту</button>
+    </form>
+
     <section class="card">
         <div class="section-title">
             <h2>Программы</h2>

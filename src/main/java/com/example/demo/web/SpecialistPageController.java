@@ -62,11 +62,29 @@ public class SpecialistPageController {
     public record ProgramRow(int index, Long exerciseId, Integer sets, Integer reps, String note) {
     }
 
+    @GetMapping("/requests")
+    public String submittedRequests(@RequestParam(defaultValue = "0") int page, Model model) {
+        model.addAttribute("requests", questionnaireService.getSubmitted(page, 20));
+        model.addAttribute("title", "Новые заявки");
+        return "specialist/requests";
+    }
+
+    @GetMapping("/my")
+    public String myRequests(@RequestParam(defaultValue = "0") int page, Model model) {
+        model.addAttribute("requests", questionnaireService.getInProgressForSpecialist(page, 20));
+        model.addAttribute("title", "Мои в работе");
+        return "specialist/requests";
+    }
+
+    @PostMapping("/requests/{id}/take")
+    public String takeRequest(@PathVariable Long id) {
+        questionnaireService.take(id);
+        return "redirect:/specialist/my";
+    }
+
     @GetMapping
-    public String users(@RequestParam(defaultValue = "0") int page, Model model) {
-        PageResponse<UserListItemDto> users = questionnaireService.getUsersWithQuestionnaire(page, 20);
-        model.addAttribute("users", users);
-        return "specialist/users";
+    public String users() {
+        return "redirect:/specialist/requests";
     }
 
     @GetMapping("/users/{id}")
